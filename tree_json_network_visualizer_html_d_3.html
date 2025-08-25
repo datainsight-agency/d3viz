@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tree JSON Network Visualizer</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121a2b;
+      --ink: #e6ecff;
+      --muted: #9fb1d0;
+      --accent: #7aa2ff;
+      --accent2: #c084fc;
+      --grid: rgba(255,255,255,0.06);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    html, body { height: 100%; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Inter, "Helvetica Neue", Arial;
+      color: var(--ink); background: radial-gradient(1200px 1200px at 80% -10%, #1a2440 0%, var(--bg) 40%), var(--bg);
+      overflow: hidden;
+    }
+    .app { display: grid; grid-template-columns: 320px 1fr; grid-template-rows: 56px 1fr; height: 100%; }
+    header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(0,0,0,0)); border-bottom: 1px solid #22304b; }
+    header h1 { font-size: 16px; font-weight: 600; margin: 0; letter-spacing: 0.2px; }
+    .badge { font-size: 11px; padding: 2px 8px; border: 1px solid #2b3a5c; border-radius: 999px; color: var(--muted); }
+    aside { background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0)); border-right: 1px solid #22304b; padding: 12px; overflow: auto; }
+    main { position: relative; min-width: 0; min-height: 0; }
+    .panel { background: var(--panel); border: 1px solid #22304b; border-radius: 14px; padding: 12px; margin-bottom: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.25); }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+    label { font-size: 12px; color: var(--muted); }
+    input[type="file"] { width: 100%; }
+    input[type="range"] { width: 100%; }
+    select, button, input[type="checkbox"] { cursor: pointer; }
+    select, button { background: #0e1629; color: var(--ink); border: 1px solid #263454; border-radius: 10px; padding: 8px 10px; font-size: 12px; }
+    button.ghost { background: transparent; border-color: #2b3a5c; }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+    .hint { font-size: 12px; color: var(--muted); }
+    #viz { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .grid {
+      background-image: linear-gradient(0deg, var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 24px 24px, 24px 24px;
+    }
+    .node text { font-size: 11px; pointer-events: none; fill: #dbe7ff; text-shadow: 0 1px 0 rgba(0,0,0,0.6); }
+    .node circle { stroke: rgba(255,255,255,0.5); stroke-width: 0.6px; }
+    .link { stroke: #3a4a6f; stroke-opacity: 0.6; }
+    .link.dir { stroke: #4b5563; stroke-opacity: 0.55; }
+    .link.file { stroke: #1f2a44; stroke-opacity: 0.45; }
+    .tooltip {
+      position: absolute; pointer-events: none; background: #0b1324; border: 1px solid #2b3a5c; color: var(--ink); padding: 8px 10px; font-size: 12px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    }
+    .stat { font-size: 12px; color: var(--muted); }
+    .footer { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 8px; align-items: center; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Tree JSON Network Visualizer</h1>
+      <span class="badge">D3 v7 • offline</span>
+      <div style="margin-left:auto" class="stat" id="stats">—</div>
+    </header>
+
+    <aside>
+      <div class="panel">
+        <div class="row">
+          <label for="file">Load JSON (tree -J output)</label>
+        </div>
+        <input id="file" type="file" accept=".json,application/json" />
+        <div class="row"><button id="loadSample" class="ghost">Load sample</button><button id="resetView" class="ghost">Reset view</button></div>
+        <div class="hint">Your file stays in-browser. No upload.</div>
+      </div>
+
+      <div class="panel">
+        <div class="row"><label>Layout</label>
+          <select id="layout">
+            <option value="force" selected>Force-directed (network)</option>
+            <option value="radial">Radial (hierarchy)</option>
+          </select>
+        </div>
+        <div class="row"><label>Label size</label></div>
+        <input id="labelSize" type="range" min="8" max="16" value="11" />
+        <div class="row"><label>Node size</label></div>
+        <input id="nodeScale" type="range" min="0.5" max="3" step="0.1" value="1" />
+        <div class="row"><label>Label trim (chars)</label></div>
+        <input id="labelTrim" type="range" min="6" max="60" step="1" value="18" />
+        <div class="row"><label><input id="showLabels" type="checkbox" checked /> Show labels</label></div>
+        <div class="row"><label><input id="colorBySize" type="checkbox" /> Color by size</label></div>
+        <div class="row"><label><input id="hideTiny" type="checkbox" /> Hide tiny files (&lt; 10 KB)</label></div>
+        <div class="row"><label>Charge</label></div>
+        <input id="charge" type="range" min="-2000" max="0" step="50" value="-600" />
+        <div class="row"><label>Link distance</label></div>
+        <input id="linkDist" type="range" min="20" max="200" step="5" value="60" />
+        <div class="legend">
+          <span><span class="dot" style="background:#60a5fa"></span>Directory</span>
+          <span><span class="dot" style="background:#34d399"></span>File</span>
+          <span title="Scaled by byte size"><span class="dot" style="background:linear-gradient(90deg,#34d399,#f59e0b,#ef4444);"></span>Size</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="row"><label>Force layout options</label></div>
+        <div class="row"><label>Velocity decay</label></div>
+        <input id="vDecay" type="range" min="0.05" max="0.99" step="0.01" value="0.40" />
+        <div class="row"><label>Alpha decay</label></div>
+        <input id="aDecay" type="range" min="0.001" max="0.2" step="0.001" value="0.03" />
+        <div class="row"><label>Link strength</label></div>
+        <input id="linkStr" type="range" min="0" max="2" step="0.05" value="0.60" />
+        <div class="row"><label>Charge distance max</label></div>
+        <input id="chargeDistMax" type="range" min="100" max="3000" step="50" value="500" />
+        <div class="row"><label>Collide padding</label></div>
+        <input id="collidePad" type="range" min="0" max="20" step="1" value="2" />
+        <div class="row">
+          <button id="toggleSim" class="ghost">Pause</button>
+          <button id="stabilize" class="ghost">Stabilize</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="row"><label>Radial options</label></div>
+        <div class="row"><label>Radius scale</label></div>
+        <input id="radialScale" type="range" min="0.3" max="1.2" step="0.05" value="0.90" />
+        <div class="row"><label>Separation</label></div>
+        <input id="radialSep" type="range" min="0.5" max="3" step="0.1" value="1.0" />
+        <div class="row"><label>Rotation (deg)</label></div>
+        <input id="radialRot" type="range" min="0" max="360" step="5" value="0" />
+      </div>
+
+      <div class="panel">
+        <div class="row"><button id="exportSVG">Export SVG</button><button id="exportPNG">Export PNG</button></div>
+        <div class="hint">Exports the current view with styles.</div>
+      </div>
+
+      <div class="panel">
+        <div class="row"><label>Selection</label></div>
+        <div id="selection" class="hint">Click a node to inspect.</div>
+      </div>
+
+      <div class="panel">
+        <div class="row"><label>JSON files in root</label></div>
+        <div id="jsonList" class="hint">—</div>
+      </div>
+    </aside>
+
+    <main>
+      <svg id="viz" class="grid"></svg>
+      <div id="tooltip" class="tooltip" style="display:none"></div>
+      <div class="footer hint">Drag to pan • Wheel to zoom • Shift+drag to lasso (radial)</div>
+    </main>
+  </div>
+
+  <script>
+    // ---------- Utilities ----------
+    const parseSize = (s) => {
+      if (s == null) return 0;
+      if (typeof s === 'number') return s;
+      const m = /^([0-9]*\.?[0-9]+)\s*([KMGTP]?)(B)?$/i.exec(String(s).trim());
+      if (!m) return 0;
+      const n = parseFloat(m[1]);
+      const unit = (m[2] || '').toUpperCase();
+      const pow = { '': 0, 'K': 10, 'M': 20, 'G': 30, 'T': 40, 'P': 50 }[unit] || 0;
+      return Math.round(n * Math.pow(2, pow)); // KiB/MiB/GiB style
+    };
+
+    const formatBytes = (bytes) => {
+      if (bytes === 0) return '0 B';
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      const sizes = ['B','KB','MB','GB','TB','PB'];
+      return (bytes / Math.pow(1024, i)).toFixed(i ? 1 : 0) + ' ' + sizes[i];
+    };
+
+    const buildGraph = (root) => {
+      // Convert the tree JSON to flat nodes + links
+      const nodes = [];
+      const links = [];
+
+      const walk = (node, parentPath) => {
+        const path = parentPath ? parentPath + '/' + node.name : node.name;
+        const sizeBytes = parseSize(node.size);
+        const id = path;
+        const isDir = node.type === 'directory';
+        nodes.push({ id, name: node.name, type: node.type, mode: node.mode, prot: node.prot, size: sizeBytes, path });
+        if (isDir && Array.isArray(node.contents)) {
+          for (const child of node.contents) {
+            const childId = parentPath ? parentPath + '/' + node.name + '/' + child.name : node.name + '/' + child.name;
+            links.push({ source: id, target: childId, kind: child.type });
+            walk(child, parentPath ? parentPath + '/' + node.name : node.name);
+          }
+        }
+      };
+      walk(root, '');
+      return { nodes, links };
+    };
+
+    const countKinds = (nodes) => {
+      let f = 0, d = 0; for (const n of nodes) (n.type === 'directory' ? d++ : f++); return { files: f, dirs: d };
+    };
+
+    // ---------- SVG + D3 setup ----------
+    const svg = d3.select('#viz');
+    const g = svg.append('g');
+    const linkG = g.append('g').attr('stroke-width', 1);
+    const nodeG = g.append('g');
+
+    const tooltip = d3.select('#tooltip');
+    const selection = d3.select('#selection');
+
+    const zoom = d3.zoom().scaleExtent([0.1, 4]).on('zoom', (ev) => {
+      g.attr('transform', ev.transform);
+    });
+    svg.call(zoom);
+
+    // Ensure the SVG resizes with the window/grid panel
+    window.addEventListener('resize', () => {
+      if (!currentRoot) return;
+      if (document.getElementById('layout').value === 'force') {
+        renderForce(currentGraph);
+      } else {
+        renderRadial(currentRoot);
+      }
+    });
+
+    let sim = null;
+    let simPaused = false;
+
+    const colorFor = (n, colorBySize) => {
+      if (colorBySize) {
+        // map size to gradient from green->orange->red
+        const s = Math.min(1, Math.max(0, Math.log10(n.size + 1) / 8));
+        // interpolate manually
+        const c1 = d3.rgb(52, 211, 153); // green
+        const c2 = d3.rgb(245, 158, 11); // orange
+        const c3 = d3.rgb(239, 68, 68);  // red
+        const mid = 0.5;
+        const c = s < mid ? c1.interpolate(c2)(s / mid) : c2.interpolate(c3)((s - mid) / (1 - mid));
+        return c.formatHex();
+      }
+      return n.type === 'directory' ? '#60a5fa' : '#34d399';
+    };
+
+    const getNum = (id, fallback) => {
+      const el = document.getElementById(id);
+      if (!el) return fallback;
+      const v = parseFloat(el.value);
+      return Number.isFinite(v) ? v : fallback;
+    };
+    const getInt = (id, fallback) => Math.round(getNum(id, fallback));
+    const getNodeScale = () => getNum('nodeScale', 1);
+    const getLabelTrim = () => getInt('labelTrim', 18);
+    const trimLabel = (s) => {
+      const n = getLabelTrim();
+      if (!s) return '';
+      return s.length > n ? s.slice(0, Math.max(1, n - 1)) + '…' : s;
+    };
+
+    const radiusFor = (n) => {
+      const base = n.type === 'directory' ? 7 : 4;
+      const scaled = (base + Math.log10(n.size + 1) * (n.type === 'directory' ? 3.5 : 2.5)) * getNodeScale();
+      return Math.max(n.type === 'directory' ? 4 : 2, Math.min(40, scaled));
+    };
+
+    const showTooltip = (evt, d) => {
+      tooltip.style('display', 'block')
+        .style('left', (evt.pageX + 12) + 'px')
+        .style('top', (evt.pageY + 12) + 'px')
+        .html(`<b>${d.name}</b><br>${d.type}<br><span style="color:#9fb1d0">${d.path}</span><br>size: ${formatBytes(d.size)}<br>mode: ${d.mode || '-'} • prot: ${d.prot || '-'}`);
+    };
+    const hideTooltip = () => tooltip.style('display', 'none');
+
+    const updateStats = (nodes, links) => {
+      const { files, dirs } = countKinds(nodes);
+      const total = nodes.reduce((a, n) => a + (n.type === 'file' ? n.size : 0), 0);
+      document.getElementById('stats').textContent = `${dirs} dirs • ${files} files • ${formatBytes(total)} files total`;
+    };
+
+    function renderForce(graph) {
+      const charge = +document.getElementById('charge').value;
+      const linkDist = +document.getElementById('linkDist').value;
+      const colorBySize = document.getElementById('colorBySize').checked;
+      const showLabels = document.getElementById('showLabels').checked;
+      const hideTiny = document.getElementById('hideTiny').checked;
+      const labelSize = +document.getElementById('labelSize').value;
+
+      const vDecay = getNum('vDecay', 0.40);
+      const aDecay = getNum('aDecay', 0.03);
+      const linkStr = getNum('linkStr', 0.60);
+      const chargeDistMax = getNum('chargeDistMax', 500);
+      const collidePad = getNum('collidePad', 2);
+
+      const nodes = graph.nodes.filter(n => !(hideTiny && n.type === 'file' && n.size < 10 * 1024));
+      const nodeIds = new Set(nodes.map(n => n.id));
+      const links = graph.links.filter(l => nodeIds.has(l.source) && nodeIds.has(l.target));
+
+      updateStats(nodes, links);
+
+      nodeG.selectAll('*').remove();
+      linkG.selectAll('*').remove();
+
+      const link = linkG.selectAll('line').data(links, d => d.source + '->' + d.target)
+        .join('line')
+        .attr('class', d => 'link ' + (d.kind === 'directory' ? 'dir' : 'file'));
+
+      const node = nodeG.selectAll('g').data(nodes, d => d.id)
+        .join(enter => {
+          const g = enter.append('g').attr('class', 'node').call(drag(sim));
+          g.append('circle').attr('r', d => radiusFor(d)).attr('fill', d => colorFor(d, colorBySize));
+          g.append('text').attr('y', -10).attr('text-anchor', 'middle');
+          return g;
+        });
+
+      node.select('circle').attr('r', d => radiusFor(d)).attr('fill', d => colorFor(d, colorBySize));
+      node.select('text').text(d => showLabels ? trimLabel(d.name) : '').style('font-size', labelSize + 'px');
+
+      node.on('mouseover', (e,d) => showTooltip(e,d)).on('mouseout', hideTooltip)
+          .on('click', (_, d) => {
+            selection.html(`<div><b>${d.name}</b></div>
+              <div>Type: ${d.type}</div>
+              <div>Path: <code>${d.path}</code></div>
+              <div>Size: ${formatBytes(d.size)}</div>
+              <div>Mode: ${d.mode || '-'} | Prot: ${d.prot || '-'}</div>`);
+          });
+
+      const w = svg.node().clientWidth; const h = svg.node().clientHeight;
+      sim = d3.forceSimulation(nodes)
+        .force('link', d3.forceLink(links).id(d => d.id).distance(linkDist).strength(linkStr))
+        .force('charge', d3.forceManyBody().strength(charge).distanceMax(chargeDistMax))
+        .force('center', d3.forceCenter(w/2, h/2))
+        .force('collide', d3.forceCollide().radius(d => radiusFor(d) + collidePad));
+
+      sim.velocityDecay(vDecay).alphaDecay(aDecay);
+
+      if (typeof window.simPaused !== 'undefined' && window.simPaused) {
+        sim.stop();
+      }
+
+      sim.on('tick', () => {
+        link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+            .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+        node.attr('transform', d => `translate(${d.x},${d.y})`);
+      });
+    }
+
+    function renderRadial(root) {
+      const colorBySize = document.getElementById('colorBySize').checked;
+      const showLabels = document.getElementById('showLabels').checked;
+      const labelSize = +document.getElementById('labelSize').value;
+
+      const rScale = getNum('radialScale', 0.90);
+      const sep = getNum('radialSep', 1.0);
+      const rot = (getNum('radialRot', 0) * Math.PI) / 180;
+
+      nodeG.selectAll('*').remove();
+      linkG.selectAll('*').remove();
+
+      const w = svg.node().clientWidth; const h = svg.node().clientHeight;
+      const radius = (Math.min(w, h) / 2 - 30) * rScale;
+
+      const hierarchy = d3.hierarchy(root, d => d.contents).sum(d => parseSize(d.size));
+      const tree = d3.tree().size([2 * Math.PI, radius]).separation((a, b) => (a.parent === b.parent ? 1 : 2) * sep);
+      const treeData = tree(hierarchy);
+
+      const links = treeData.links();
+      const nodes = treeData.descendants();
+
+      updateStats(nodes.map(n => ({ type: n.data.type, size: parseSize(n.data.size) })), links);
+
+      const radialPoint = (x, y) => [Math.cos((x + rot) - Math.PI / 2) * y, Math.sin((x + rot) - Math.PI / 2) * y];
+
+      const link = linkG.attr('fill', 'none').selectAll('path').data(links)
+        .join('path')
+        .attr('class', d => 'link ' + (d.target.data.type === 'directory' ? 'dir' : 'file'))
+        .attr('d', d3.linkRadial().angle(d => d.x).radius(d => d.y));
+
+      const node = nodeG.selectAll('g').data(nodes)
+        .join('g')
+        .attr('class', 'node')
+        .attr('transform', d => {
+          const [x,y] = radialPoint(d.x, d.y); return `translate(${x},${y})`;
+        });
+
+      node.append('circle')
+        .attr('r', d => radiusFor({ type: d.data.type, size: parseSize(d.data.size) }))
+        .attr('fill', d => colorFor({ type: d.data.type, size: parseSize(d.data.size) }, colorBySize));
+
+      node.append('text')
+        .attr('dy', '0.31em')
+        .attr('x', d => d.x < Math.PI === !d.children ? 6 : -6)
+        .attr('text-anchor', d => d.x < Math.PI === !d.children ? 'start' : 'end')
+        .attr('transform', d => d.x >= Math.PI ? 'rotate(180)' : null)
+        .style('font-size', labelSize + 'px')
+        .text(d => showLabels ? trimLabel(d.data.name) : '');
+
+      node.on('mouseover', (e,d) => showTooltip(e, {
+          name: d.data.name, type: d.data.type, size: parseSize(d.data.size), mode: d.data.mode, prot: d.data.prot, path: d.ancestors().map(a => a.data.name).reverse().join('/')
+        }))
+        .on('mouseout', hideTooltip)
+        .on('click', (_, d) => {
+          selection.html(`<div><b>${d.data.name}</b></div>
+            <div>Type: ${d.data.type}</div>
+            <div>Path: <code>${d.ancestors().map(a => a.data.name).reverse().join('/')}</code></div>
+            <div>Size: ${formatBytes(parseSize(d.data.size))}</div>
+            <div>Mode: ${d.data.mode || '-'} | Prot: ${d.data.prot || '-'}</div>`);
+        });
+    }
+
+    function drag(sim) {
+      function dragstarted(event, d) {
+        if (!event.active) sim.alphaTarget(0.3).restart();
+        d.fx = d.x; d.fy = d.y;
+      }
+      function dragged(event, d) { d.fx = event.x; d.fy = event.y; }
+      function dragended(event, d) { if (!event.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }
+      return d3.drag().on('start', dragstarted).on('drag', dragged).on('end', dragended);
+    }
+
+    // ---------- Data loading & wiring ----------
+    let currentRoot = null;
+    let currentGraph = null;
+
+    const sample = {"type":"directory","name":".","mode":"0700","prot":"drwx------","size":"41G","contents":[
+      {"type":"file","name":"00001119-PEDRO LENHARD CV 2025.pdf","mode":"0664","prot":"-rw-rw-r--","size":"3.5M"},
+      {"type":"file","name":"00001145-EK  Google Premium Lounge Insights.pdf","mode":"0664","prot":"-rw-rw-r--","size":"16M"},
+      {"type":"file","name":"00001599-PEDRO LENHARD CV 2025.pdf","mode":"0664","prot":"-rw-rw-r--","size":"3.5M"},
+      {"type":"file","name":"01d689e0-4b2c-40ac-9108-c4d944be9a2e 2.xlsx","mode":"0664","prot":"-rw-rw-r--","size":"23K"},
+      {"type":"file","name":"01d689e0-4b2c-40ac-9108-c4d944be9a2e.xlsx","mode":"0664","prot":"-rw-rw-r--","size":"23K"}
+    ]};
+
+    function listRootJsonFiles(root) {
+      if (!root || !Array.isArray(root.contents)) return [];
+      return root.contents
+        .filter(e => e.type === 'file' && /\.json$/i.test(e.name))
+        .map(e => e.name);
+    }
+
+    function loadRoot(root) {
+      currentRoot = root;
+      currentGraph = buildGraph(root);
+      const listEl = document.getElementById('jsonList');
+      if (listEl) {
+        const jsonFiles = listRootJsonFiles(currentRoot);
+        listEl.textContent = jsonFiles.length ? jsonFiles.join('\n') : 'None found in root.';
+      }
+      if (document.getElementById('layout').value === 'force') {
+        renderForce(currentGraph);
+      } else {
+        renderRadial(currentRoot);
+      }
+    }
+
+    document.getElementById('file').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const txt = await file.text();
+      try {
+        let json = JSON.parse(txt);
+        if (Array.isArray(json)) {
+          if (json.length === 0) throw new Error('Empty JSON array.');
+          json = json[0];
+        }
+        if (!json || typeof json !== 'object' || !json.type || !('name' in json)) {
+          throw new Error('Unrecognized tree JSON format: expected a root object with type/name.');
+        }
+        loadRoot(json);
+      } catch (err) {
+        alert('Invalid JSON: ' + err.message);
+      }
+    });
+
+    document.getElementById('loadSample').addEventListener('click', () => loadRoot(sample));
+
+    document.getElementById('layout').addEventListener('change', () => {
+      if (!currentRoot) return;
+      if (document.getElementById('layout').value === 'force') renderForce(currentGraph); else renderRadial(currentRoot);
+    });
+
+    document.getElementById('charge').addEventListener('input', () => currentGraph && renderForce(currentGraph));
+    document.getElementById('linkDist').addEventListener('input', () => currentGraph && renderForce(currentGraph));
+    document.getElementById('showLabels').addEventListener('change', () => {
+      if (!currentRoot) return;
+      if (document.getElementById('layout').value === 'force') renderForce(currentGraph); else renderRadial(currentRoot);
+    });
+    document.getElementById('labelSize').addEventListener('input', () => {
+      if (!currentRoot) return;
+      if (document.getElementById('layout').value === 'force') renderForce(currentGraph); else renderRadial(currentRoot);
+    });
+    document.getElementById('colorBySize').addEventListener('change', () => {
+      if (!currentRoot) return;
+      if (document.getElementById('layout').value === 'force') renderForce(currentGraph); else renderRadial(currentRoot);
+    });
+    document.getElementById('hideTiny').addEventListener('change', () => currentGraph && renderForce(currentGraph));
+
+    document.getElementById('resetView').addEventListener('click', () => {
+      svg.transition().duration(400).call(zoom.transform, d3.zoomIdentity);
+    });
+
+    // ---------- Export helpers ----------
+    function inlineStyles(svgEl) {
+      // Inline computed styles so the exported SVG looks the same
+      const styleSheets = Array.from(document.styleSheets);
+      const cssText = styleSheets.map(ss => {
+        try {
+          return Array.from(ss.cssRules).map(r => r.cssText).join('\n');
+        } catch (e) { return ''; }
+      }).join('\n');
+      const style = document.createElement('style'); style.innerHTML = cssText; svgEl.insertBefore(style, svgEl.firstChild);
+    }
+
+    document.getElementById('exportSVG').addEventListener('click', () => {
+      const clone = document.getElementById('viz').cloneNode(true);
+      inlineStyles(clone);
+      const blob = new Blob([clone.outerHTML], { type: 'image/svg+xml;charset=utf-8' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'tree-network.svg'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    });
+
+    document.getElementById('exportPNG').addEventListener('click', async () => {
+      const svgEl = document.getElementById('viz');
+      const clone = svgEl.cloneNode(true); inlineStyles(clone);
+      const svgData = new XMLSerializer().serializeToString(clone);
+      const img = new Image(); const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const rect = svgEl.getBoundingClientRect();
+        canvas.width = rect.width * 2; canvas.height = rect.height * 2;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(2,2); ctx.fillStyle = getComputedStyle(document.body).backgroundColor || '#0b1020';
+        ctx.fillRect(0,0,rect.width,rect.height);
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((blob) => {
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'tree-network.png'; a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        });
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    });
+
+    // Auto-load sample on first open to show something
+    loadRoot(sample);
+  </script>
+</body>
+</html>
+
+    // New control bindings
+    ;['nodeScale','labelTrim'].forEach(id => {
+      const el = document.getElementById(id); if (!el) return;
+      el.addEventListener('input', () => {
+        if (!currentRoot) return;
+        if (document.getElementById('layout').value === 'force') renderForce(currentGraph); else renderRadial(currentRoot);
+      });
+    });
+
+    ;['vDecay','aDecay','linkStr','chargeDistMax','collidePad'].forEach(id => {
+      const el = document.getElementById(id); if (!el) return;
+      el.addEventListener('input', () => currentGraph && renderForce(currentGraph));
+    });
+
+    ;['radialScale','radialSep','radialRot'].forEach(id => {
+      const el = document.getElementById(id); if (!el) return;
+      el.addEventListener('input', () => currentRoot && renderRadial(currentRoot));
+    });
+
+    const toggleBtn = document.getElementById('toggleSim');
+    if (toggleBtn) toggleBtn.addEventListener('click', () => {
+      if (!sim) return;
+      if (simPaused) {
+        sim.alpha(0.5).restart();
+        simPaused = false;
+        toggleBtn.textContent = 'Pause';
+      } else {
+        sim.stop();
+        simPaused = true;
+        toggleBtn.textContent = 'Resume';
+      }
+    });
+
+    const stabBtn = document.getElementById('stabilize');
+    if (stabBtn) stabBtn.addEventListener('click', () => {
+      if (!sim) return;
+      sim.alpha(0);
+      sim.stop();
+      simPaused = true;
+      const t = document.getElementById('toggleSim'); if (t) t.textContent = 'Resume';
+    });
